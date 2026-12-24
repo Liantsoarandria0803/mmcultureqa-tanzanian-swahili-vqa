@@ -1,0 +1,780 @@
+\documentclass[10pt,twocolumn]{article}
+
+
+
+% ============================================================
+
+% Overleaf-ready article. Compile with pdfLaTeX.
+
+% Tables and figures are deliberately placed after Conclusion;
+
+% references are the final section of the document.
+
+% ============================================================
+
+\usepackage[T1]{fontenc}
+
+\usepackage[utf8]{inputenc}
+
+\usepackage{lmodern}
+
+\usepackage{microtype}
+
+\usepackage[a4paper,top=0.62in,bottom=0.62in,left=0.66in,right=0.66in]{geometry}
+
+\usepackage{graphicx}
+
+\usepackage{booktabs}
+
+\usepackage{tabularx}
+
+\usepackage{array}
+
+\usepackage{multirow}
+
+\usepackage{enumitem}
+
+\usepackage{amsmath}
+
+\usepackage{url}
+
+\usepackage[hidelinks]{hyperref}
+
+\usepackage[round,authoryear]{natbib}
+
+\usepackage{caption}
+
+\usepackage{xcolor}
+
+\usepackage{ragged2e}
+
+
+
+\setlength{\columnsep}{0.22in}
+\linespread{0.98}
+
+\setlength{\parindent}{1em}
+
+\setlength{\parskip}{0pt}
+
+\setlength{\emergencystretch}{1.4em}
+
+\captionsetup{font=small,labelfont=bf,skip=3pt,hypcap=false}
+
+\setlist{nosep,leftmargin=*}
+
+\renewcommand{\arraystretch}{1.08}
+
+\renewcommand{\figurename}{Figure}
+
+\urlstyle{same}
+
+
+
+\newcolumntype{Y}{>{\RaggedRight\arraybackslash}X}
+
+\newcommand{\metric}[1]{\texttt{#1}}
+
+\newcommand{\smallurl}[1]{\begingroup\small\url{#1}\endgroup}
+
+
+
+\title{\vspace{-1.25em}\bfseries
+liantsoa at SemEval-2027 Tasks 1 and 2:\\[2pt]
+From End-to-End Omni-Modal Models to Modular ASR--VLM Cascades for Culturally Grounded Swahili Visual QA}
+
+\author{Liantsoa Rantoniaina Randrianasimbolarivelo\\
+\small African Institute for Mathematical Sciences (AIMS)\\
+\small EvalAI team identifier: \texttt{liantsoa}\quad\textbar\quad Evaluated language: Tanzanian Swahili (Kiswahili, \texttt{sw})}
+
+\date{}
+
+
+
+\begin{document}
+
+\twocolumn[\maketitle\vspace{-1.4em}]
+
+
+
+% ------------------------------------------------------------
+
+% ABSTRACT
+
+% ------------------------------------------------------------
+
+\begin{abstract}
+
+Answering visual questions in Tanzanian Swahili requires culturally grounded visual recognition together with concise generation in a morphologically rich Bantu language. We present team \texttt{liantsoa}'s systems for the SemEval-2027 MMCultureQA Spoken VQA (Task~1) and Textual VQA (Task~2) tracks, developed under a single-GPU Kaggle Tesla T4 constraint. For Task~1, we compare end-to-end Qwen2.5-Omni-3B fine-tuning with a modular pipeline combining a Swahili-adapted Whisper recognizer and Qwen3-VL-4B-Instruct. On local Dev-200, the cascade reaches 0.7399 BERTScore-F1, compared with 0.6391 for Omni QLoRA and 0.7551 for a gold-transcript Oracle. For Task~2, experiments cover Qwen2.5-Omni-3B, Qwen3-VL-2B, and Qwen3-VL-4B. The Qwen3-VL-4B LLM-only runs reach 0.6779 F1 with 4,000 training examples and 0.7401 with 7,889 examples on local Dev-200; these are separate runs rather than a controlled data-scaling comparison because the training-data revisions differ. On author-reported EvalAI blind-devtest evaluations, Task~1 scores are 0.4829 for Omni zero-shot, 0.6302 for fine-tuned Omni, and 0.7097 for the ASR--VLM cascade. Task~2 scores are 0.4372 for fine-tuned Omni, 0.6528 for Qwen3-VL-2B, 0.6923 for Qwen3-VL-4B trained on 4,000 examples, and 0.7218 for the 7,889-example run. All reported EvalAI variants have full coverage. We distinguish blind-test results from local development experiments and avoid treating non-matched runs as controlled comparisons.
+
+\end{abstract}
+
+
+
+% ============================================================
+
+\section{Introduction}
+
+
+
+Vision-language and omni-modal foundation models have shown strong reasoning capabilities, but their performance can degrade on culturally specific visual scenes and low-resource languages. In Tanzanian Swahili (Kiswahili, \texttt{sw}), visual question answering (VQA) requires identifying foods, clothing, occupations, activities, and settings while generating concise, grammatically coherent answers. Swahili noun-class agreement and concord prefixes make generation sensitive to decoding choices.
+
+
+
+The MMCultureQA shared task \citep{mmcultureqa2027} evaluates two complementary settings. In \textbf{Task~1} (\texttt{sqa\_tanzania\_sw}), a spoken Swahili question is paired with an image; the system must produce a written answer. In \textbf{Task~2} (\texttt{qa\_tanzania\_sw}), the question is provided as text alongside an image. We focus exclusively on Tanzanian Swahili.
+
+
+
+Our study investigates four questions: (i) whether an end-to-end audio--image model is preferable to a modular ASR--VLM cascade for Spoken VQA; (ii) whether adapting visual projection modules helps beyond language-model-only LoRA; (iii) how model/data configurations behave under a constrained single-GPU budget; and (iv) whether removing the repetition penalty helps preserve Swahili morphology. We distinguish controlled comparisons from exploratory runs and from results obtained on different evaluation subsets.
+
+
+
+% ============================================================
+
+\section{Tasks, Data, and Evaluation}
+
+
+
+\subsection{Task and language scope}
+
+
+
+Task~1 instances contain an RGB image and a spoken Swahili question. The reference transcript is unavailable at test time. Task~2 instances contain an image, a written Swahili question, and a concise Swahili reference answer. All experiments use the Tanzanian Swahili configurations \texttt{sqa\_tanzania\_sw} and \texttt{qa\_tanzania\_sw} of \texttt{QCRI/MMCQA-SemEval27}.
+
+
+
+\subsection{Partitions and Leakage Control}
+
+
+
+We use the Tanzanian Swahili data from
+
+\href{https://huggingface.co/datasets/QCRI/MMCQA-SemEval27}{MMCultureQA}, with two configurations:
+
+\texttt{qa\_tanzania\_sw} for Textual VQA and
+
+\texttt{sqa\_tanzania\_sw} for Spoken VQA.
+
+
+
+For the Qwen3-VL experiments, we select 200 development
+
+examples using seed 42 and 100 validation examples using
+
+seed 43. Inference tuning uses a separate set of 200
+
+examples (Fresh Dev-200), selected with seed 314159,
+
+excluding the validation and primary development examples.
+
+
+
+The official blind devtest contains 995 examples and uses
+
+the pinned dataset snapshot
+
+\href{https://huggingface.co/datasets/QCRI/MMCQA-SemEval27/tree/41c0b5b285778c1bbefceb14bacae683fcacfe9b}{\texttt{41c0b5b}}.
+
+
+
+Earlier Omni experiments used the
+
+\href{https://huggingface.co/datasets/QCRI/MMCQA-SemEval27/tree/main}{\texttt{main}} version of the dataset.
+
+The sizes and roles of the development, validation, and test subsets are summarized in Table~\ref{tab:splits}.
+
+
+
+\subsection{Metrics}
+
+
+
+The primary metric is BERTScore-F1 \citep{zhang2020bertscore}, computed with multilingual \texttt{jhu-clsp/mmBERT-base} (layer 17). We also report BERTScore precision/recall, BLEU \citep{papineni2002bleu}, ROUGE-L \citep{lin2004rouge}, and prediction coverage. Task~1 reports ASR word error rate (WER) on the local development audio where transcripts are available. Local scores were produced with the official MMCultureQA evaluation toolkit. The official devtest scores are reported from the author's EvalAI results; the notebooks generate and validate submissions but cannot independently calculate metrics against hidden references.
+
+
+
+% ============================================================
+
+\section{System Architecture and Methodology}
+
+
+
+\subsection{Shared cultural-grounding prompt}
+
+
+
+The Qwen3-VL experiments use a five-stage system prompt: inspect image evidence; consider relevant Tanzanian and East African context; connect the question to the visible evidence; avoid unsupported identification of a tradition, ethnic group, religion, region, or object; and answer directly in natural Swahili in one or two short sentences. The prompt explicitly prohibits English translation and hidden reasoning in the final answer. Its SHA-256 digest is \texttt{88c7194b\allowbreak eee3d722\allowbreak 24ffce03\allowbreak 3c49c657\allowbreak 80debf7f\allowbreak f937fe72\allowbreak 1dee08b3\allowbreak dc1dc45b}.
+
+
+
+\subsection{Task 1: Spoken VQA}
+
+
+
+\paragraph{End-to-end Omni.} We evaluate Qwen2.5-Omni-3B with zero-shot inference and 4-bit QLoRA fine-tuning. The fine-tuning run selects 3,000 VQA examples, uses LoRA rank 32, alpha 64, dropout 0.05, learning rate $3\times10^{-4}$, two epochs, and effective batch size eight. Although the notebook configuration sets an ASR auxiliary-task flag, its loaded dataset has no question-transcript field; consequently, no auxiliary ASR examples are added. We therefore describe this run as audio--image-to-text VQA fine-tuning, not as effective joint ASR/VQA multitask training. The zero-shot score 0.4889 from notebook \texttt{sqatest} is a separate run; the paired zero-shot baseline in the QLoRA notebook is 0.4843.
+
+
+
+\paragraph{Modular ASR--VLM cascade.}
+Stage~1 transcribes audio using
+\texttt{openchs/asr-whisper-helpline-sw-v1}
+\citep{openchs-swahili-asr-v1}, a Whisper model already fine-tuned
+on Swahili speech data. We selected it as a language-adapted
+starting point for recognizing Tanzanian Swahili speech, rather
+than relying on a general-purpose multilingual ASR model. Audio
+is resampled to 16~kHz mono, capped at 30 seconds, and transcribed
+in FP16 batches of eight. The reported local WER is 2.9\%.
+
+Stage~2 passes the normalized transcript and RGB image to
+Qwen3-VL-4B-Instruct with the \texttt{qwenswahii} adapter. Images
+are resized with a 262,144-pixel cap. Decoding is greedy, with
+32 new tokens and repetition penalty 1.0. The ASR model is
+unloaded before VLM inference to fit the single 16-GiB Tesla T4.
+If a transcript is empty, a neutral Swahili fallback question
+is used.
+
+
+
+A gold-transcript Oracle supplies the reference transcript to the same VLM on the same local examples. It is an upper-bound analysis, not a test-time system.
+
+
+
+\subsection{Task 2: Textual VQA}
+
+
+
+\paragraph{Qwen2.5-Omni-3B.} The LLM-only QLoRA experiment uses 2,048 training examples, NF4 4-bit quantization, LoRA rank 8, alpha 16, dropout 0.05, learning rate $10^{-4}$, one epoch, batch size one, and gradient accumulation eight. A separate experiment adapts both the language model and the Omni visual patch merger using 2,048 examples, LoRA rank 8/alpha 16, LLM learning rate $2\times10^{-5}$, and projector learning rate $10^{-5}$.
+
+
+
+\paragraph{Qwen3-VL-2B.} We compare LLM-only LoRA with a configuration that also trains the visual projection/merger modules. Both use 5,388 training examples, one epoch, LoRA rank 16, alpha 32, dropout 0.05, and LLM learning rate $10^{-4}$. The projector experiment uses a separate projector learning rate of $10^{-5}$. Both are evaluated on the same Dev-200 subset (seed 42), making this the cleanest adapter-placement comparison in our experiments.
+
+
+
+\paragraph{Qwen3-VL-4B.} The corrected 4,000-example experiment selects 4,000 rows from 7,889 available training rows using seed 42. It trains language-model-only LoRA for one epoch (500/500 optimizer steps), with FP16 base weights, FP32 LoRA parameters, rank 16, alpha 32, dropout 0.05, learning rate $10^{-4}$, gradient accumulation eight, weight decay zero, cosine scheduling, and 3\% warm-up. The best validation checkpoint is step 500. The run evaluates on Dev-200 (seed 42) and reaches 0.6779 F1. A separate full-training experiment uses 7,889 rows selected from 7,943 on a pinned training revision, with the same nominal LoRA settings and a best checkpoint at step 900; it reaches 0.7401 F1 on Dev-200. The 4,000-example notebook does not explicitly pin the Hugging Face training revision, whereas the full run does; we therefore report both runs separately and treat their difference as descriptive rather than a controlled data-scaling estimate.
+
+
+
+\paragraph{Inference-only tuning.} The final inference notebook reuses the trained \texttt{qwenswahii} adapter and does not retrain the model. Four decoding settings are compared on Fresh Dev-200 (seed 314159): a short prompt; 48 new tokens; the 32-token baseline with repetition penalty 1.1; and the selected 32-token setting with repetition penalty 1.0. The same adapter is used across variants.
+
+
+
+% ============================================================
+
+\section{Experimental Setup and Results}
+
+For page organization, result tables and figures are collected after the Conclusion. They are cited at the relevant points in the text; the table and figure references are clickable.
+
+
+
+
+\subsection{Compute environment}
+
+
+
+Experiments were conducted on a Kaggle NVIDIA Tesla T4 GPU (approximately 16~GiB). The Qwen3-VL-4B 4,000-example run uses FP16 base weights, FP32 language-model LoRA parameters (33.03M trainable parameters), gradient checkpointing, and approximately 8.3~GiB peak GPU allocation. It completes 500 optimizer steps in approximately 161.5 minutes; the best validation checkpoint is step 500. The separate 7,889-example run completes its planned one-epoch schedule and selects checkpoint step 900. Both use a disjoint 100-example validation subset. Training was performed with one seed; no multi-seed confidence intervals are available.
+
+
+
+\subsection{Task 1 results: Spoken VQA}
+
+
+
+On the matched local Dev-200 comparison, Omni QLoRA improves over its paired zero-shot baseline from 0.4843 to 0.6391 F1. The modular Whisper--Qwen3-VL cascade reaches 0.7399, a gain of 0.1008 over Omni QLoRA. The gold-transcript Oracle reaches 0.7551, 0.0152 above the cascade. A separate Omni zero-shot notebook run obtains 0.4889 and is retained as an independent result rather than substituted for the paired baseline. The complete local metric breakdown is reported in Table~\ref{tab:task1}, and Figure~\ref{fig:task1} visualizes the comparisons. On EvalAI, the corresponding blind-devtest scores are 0.4829 for Omni zero-shot, 0.6302 for fine-tuned Omni, and 0.7097 for the Whisper--Qwen3-VL cascade, all with full coverage. The local and EvalAI values are reported separately because they come from different evaluation partitions.
+
+
+
+\subsection{Task 2 results: Textual VQA}
+
+
+
+Qwen2.5-Omni-3B QLoRA does not improve over its matched Dev-200 zero-shot baseline (0.4535 versus 0.4616 F1). Adding the Omni vision patch merger in a separate experiment yields 0.4384 F1, compared with 0.4707 for that experiment's own baseline; its baseline is not the same run as the 0.4616 comparison above. For Qwen3-VL-2B, LLM-only LoRA reaches 0.6640 and the LLM-plus-projector configuration reaches 0.6636 on the same Dev-200 subset. The difference is negligible in F1 (-0.0004), although BLEU differs (19.44 versus 20.86). These architecture and training comparisons are collected in Table~\ref{tab:task2} and visualized in Figure~\ref{fig:task2}.
+
+
+
+The corrected Qwen3-VL-4B 4,000-example run reaches 0.6779 F1, 0.6770 precision, 0.6821 recall, 20.518 BLEU, and 0.2883 ROUGE-L on local Dev-200 (seed 42), with full coverage. It completes all 500 planned optimizer steps and selects checkpoint step 500. The separate 7,889-example run reaches 0.7401 F1 on the same nominal Dev-200 seed, with best checkpoint step 900. Although the architecture and nominal optimization settings are similar, the 4,000-example notebook does not pin its training-data revision while the full run uses a pinned revision. The 0.0622 local F1 difference is therefore descriptive and should not be attributed solely to training-set size. On EvalAI, the corresponding Qwen3-VL-4B runs obtain 0.6923 F1 (4,000 examples) and 0.7218 F1 (7,889 examples); these blind-test results are reported separately from the local Dev-200 scores.
+
+
+
+On Fresh Dev-200, inference-only decoding tuning selects repetition penalty 1.0 and reaches 0.7293 F1, compared with 0.7258 for the 1.1 baseline. The two scores are on the same Fresh Dev subset and use the same adapter. All four decoding settings are listed in Table~\ref{tab:ablation} and compared in Figure~\ref{fig:ablation}. EvalAI results for the submitted Task~2 model variants are summarized separately in Table~\ref{tab:official}.
+
+
+
+\subsection{Official cross-task evaluation}
+
+
+
+The author-reported EvalAI results cover the blind Devtest-995 split and are listed by evaluated system in Table~\ref{tab:official}; Figure~\ref{fig:cross} summarizes the cross-task results. For Task~1, F1 increases across the reported variants from 0.4829 for Omni zero-shot to 0.6302 for fine-tuned Omni and 0.7097 for the Whisper--Qwen3-VL cascade. For Task~2, the reported scores are 0.4372 for fine-tuned Omni, 0.6528 for Qwen3-VL-2B LLM-only, 0.6923 for Qwen3-VL-4B trained on 4,000 examples, and 0.7218 for the separate 7,889-example Qwen3-VL-4B run. Every listed variant has 100\% prediction coverage. The 0.6923 and 0.7218 values therefore correspond to distinct Task~2 runs, not to the same checkpoint. Local Dev-200 and Fresh Dev-200 results remain separate because they use different subsets and inference settings.
+
+
+
+% ============================================================
+
+\section{Discussion}
+
+
+
+\paragraph{Modularity benefits spoken VQA.} On the matched local Dev-200 comparison, the Whisper--VLM cascade outperforms Omni QLoRA by 0.1008 F1 and approaches the gold-transcript Oracle. The EvalAI results show the same ordering: 0.4829 for Omni zero-shot, 0.6302 for fine-tuned Omni, and 0.7097 for the cascade. This consistency supports separating speech transcription from visual-language reasoning in the evaluated setting, but does not establish that modularity is universally superior across models, languages, or datasets.
+
+
+
+\paragraph{Visual projector adaptation is not consistently beneficial.} On Qwen3-VL-2B, adding projector training changes F1 from 0.6640 to 0.6636 on the same split. On Qwen2.5-Omni-3B, the projector experiment scores 0.4384, below its own baseline of 0.4707. These findings do not support a general performance gain from adapting the projector in the evaluated configurations.
+
+
+
+\paragraph{From a unified omni-modal model to task-specialized systems.}
+Our progression from Qwen2.5-Omni to Qwen3-VL reflects a shift in architectural strategy rather than simply a change to a newer model. Qwen2.5-Omni provided a natural unified baseline for both tasks because it supports audio and visual inputs. However, Task~2 already provides textual questions, making a vision-language architecture a more direct fit. For Task~1, we initially explored the end-to-end Omni approach before adopting a modular ASR--VLM cascade. This design assigns speech transcription and visual reasoning to separate components while reusing Qwen3-VL as the visual reasoning backbone. The Task~2 EvalAI scores follow a descriptive progression from 0.4372 for fine-tuned Omni to 0.6528 for Qwen3-VL-2B and 0.6923/0.7218 for the 4B runs. These results are consistent with the motivation for task specialization, but they do not isolate architecture as the sole cause of the improvements.
+
+
+\paragraph{A genuine 4,000-example Qwen3-VL-4B run is available.} The corrected notebook selects exactly 4,000 examples, completes its 500-step one-epoch schedule, and scores 0.6779 F1 on local Dev-200; its EvalAI result is 0.6923. The separate 7,889-example run scores 0.7401 locally and 0.7218 on EvalAI. The 4,000-example run does not pin its training revision while the full run uses a pinned snapshot. The difference between the local results should therefore not be interpreted as a clean causal estimate of the effect of adding training data.
+
+
+
+\paragraph{Repetition penalty and Swahili morphology.} On Fresh Dev-200, removing the repetition penalty increases F1 from 0.7258 to 0.7293 and BLEU from 17.82 to 20.45. Recurring noun-class agreement morphemes may be affected by token repetition penalties. This result is specific to the evaluated model, prompt, subset, and decoding setup.
+
+
+
+% ============================================================
+
+\section{Limitations, Reproducibility, and Ethics}
+
+
+
+\subsection{Limitations}
+
+
+
+All fine-tuning uses a single seed, precluding confidence intervals and statistical significance tests. This reflects the project’s time and compute budget: experiments ran on one 16-GiB Tesla T4, and the 4,000-example Qwen3-VL-4B run required about 161.5 minutes for 500 optimizer steps. These constraints limited repeated runs, extensive hyperparameter searches, and matched comparisons. Evaluation covers Tanzanian Swahili only; transfer to Kenyan coastal Swahili, Congolese Swahili, or other East African varieties remains untested. The ASR--VLM cascade adds sequential latency and may propagate transcription errors. Some runs use different dataset revisions or evaluation subsets, so only matched comparisons support controlled conclusions. EvalAI scores are author-reported and cannot be recomputed locally because the blind references are hidden.
+
+
+\subsection{Reproducibility}
+
+
+
+Dataset: \texttt{QCRI/MMCQA-SemEval27}; task configurations \texttt{qa\_tanzania\_sw} and \texttt{sqa\_tanzania\_sw}. The corrected 4,000-example Qwen3-VL-4B notebook uses the dataset loader's default revision (no explicit \texttt{revision} argument), selects 4,000 of 7,889 available training rows with seed 42, and evaluates on Dev revision \texttt{main}. The separate 7,889-example full run pins training revision \texttt{4b76770f\allowbreak 0890ba42\allowbreak 8afb7194\allowbreak da1584a8\allowbreak 93c73088} and uses Dev revision \texttt{main}. The inference and official devtest run uses pinned snapshot \texttt{41c0b5b2\allowbreak 85778c1b\allowbreak befceb14\allowbreak bacae683\allowbreak fcacfe9b}. The VLM is \texttt{Qwen/Qwen3-VL-4B-Instruct}; the ASR model is \texttt{openchs/asr-whisper-helpline-sw-v1}; the final adapter is \texttt{liantsoarandria/qwenswahii}. The scorer is \texttt{jhu-clsp/mmBERT-base}, layer 17. Seeds include 42 (training shuffle and primary Dev), 43 (validation), and 314159 (Fresh Dev inference tuning). The system prompt SHA-256 is \texttt{88c7194b\allowbreak eee3d722\allowbreak 24ffce03\allowbreak 3c49c657\allowbreak 80debf7f\allowbreak f937fe72\allowbreak 1dee08b3\allowbreak dc1dc45b}.
+
+
+
+The experiments are documented in ten Kaggle notebooks. For Task~1, we first evaluated \href{https://www.kaggle.com/code/liantsoarandria/sqatest}{Omni zero-shot}, then \href{https://www.kaggle.com/code/liantsoarandria/loraqwenomnisqa/notebook?scriptVersionId=383462469}{Omni QLoRA fine-tuning}, and finally a modular \href{https://www.kaggle.com/code/liantsoarandria/cascade}{Whisper--Qwen3-VL cascade}. This progression moves from end-to-end audio-visual inference to model adaptation and then to a separate ASR--VLM pipeline.
+
+For Task~2, the notebooks cover \href{https://www.kaggle.com/code/liantsoarandria/notebook2d3cd656e2}{Omni end-to-end QLoRA}, \href{https://www.kaggle.com/code/liantsoarandria/visionprojector-lora-experiments#Devtest-submission}{Omni LoRA with vision-projector tuning}, \href{https://www.kaggle.com/code/liantsoarandria/basev1llmfinetunningonly}{Qwen3-VL-2B LLM-only fine-tuning}, and \href{https://www.kaggle.com/code/liantsoarandria/q2experiments-projector-llm-finetunning}{Qwen3-VL-2B LLM and projector fine-tuning}. We then tested \href{https://www.kaggle.com/code/liantsoarandria/experiments-with-qwen3-vl-4b?scriptVersionId=380430495}{Qwen3-VL-4B with 4,000 training examples}, a separate \href{https://www.kaggle.com/code/liantsoarandria/qwen3vlalltrainningsets}{Qwen3-VL-4B run using the full training set}, and \href{https://www.kaggle.com/code/liantsoarandria/inferencemmcultureqafinal}{inference-only tuning} with that model. Together, these experiments trace the move from Omni models to Qwen3-VL, compare language-only and visual-projector adaptation, and examine decoding choices without further training. The corrected 4,000-example run's log records 4,000 of 7,889 selected rows, all 500 optimizer steps completed, and checkpoint step 500 selected.
+
+
+
+\subsection{Ethical considerations}
+
+
+
+Culturally grounded multimodal systems can reinforce stereotypes if they infer ethnic, religious, regional, or ceremonial identities from weak visual cues. The system prompt instructs the model to avoid unsupported cultural attributions and to rely on image evidence. This prompt-level safeguard does not replace cultural review. ASR performance should also be evaluated across rural speakers and non-standard Swahili varieties before deployment.
+
+
+
+% ============================================================
+
+\section{Conclusion}
+
+
+
+We presented systems for SemEval-2027 MMCultureQA Tasks~1 and~2 in Tanzanian Swahili. On local Dev-200, the modular Whisper--Qwen3-VL cascade reaches 0.7399 F1, compared with 0.6391 for Omni QLoRA, while the Qwen3-VL-4B runs reach 0.6779 (4,000 examples) and 0.7401 (7,889 examples) on Task~2. The author-reported EvalAI results provide the blind-test evaluation of the model variants: for Task~1, F1 is 0.4829 for Omni zero-shot, 0.6302 for fine-tuned Omni, and 0.7097 for the cascade; for Task~2, it is 0.4372 for fine-tuned Omni, 0.6528 for Qwen3-VL-2B, 0.6923 for Qwen3-VL-4B trained on 4,000 examples, and 0.7218 for the 7,889-example run. All reported EvalAI variants have full coverage. Inference-only tuning on Fresh Dev-200 favors greedy decoding with repetition penalty 1.0 (0.7293 F1). The local and blind-test scores are reported separately, and the difference between the 4,000-example and full-training runs should not be interpreted as a causal estimate of the effect of training-set size because their training-data revisions are not identically pinned. Future work should validate these findings with matched data revisions, multiple seeds, dialect-diverse speech, and broader cultural review.
+
+
+
+% ============================================================
+
+% TABLES AND FIGURES: placed after Conclusion by design.
+
+% These are non-floating blocks so they cannot move before the
+
+% conclusion or become detached from their captions.
+
+% ============================================================
+
+\clearpage
+
+\onecolumn
+
+\setlength{\parindent}{0pt}
+
+\section*{Tables and Figures}
+
+\addcontentsline{toc}{section}{Tables and Figures}
+
+\noindent The tables and figures referenced in Sections 2--6 are collected here in the same order in which they are first cited. Use the clickable references in the main text to jump to each item. These blocks are placed directly (not floated), so their order is fixed. All PNG assets are exported at 300 dpi; the corresponding SVG files are also included in the project.
+
+
+
+\vspace{5pt}
+
+\noindent\begin{minipage}{\textwidth}
+
+\centering
+
+\captionof{table}{Development partitions used in the experiments.}
+
+\label{tab:splits}
+
+\small
+
+\begin{tabularx}{0.97\textwidth}{@{}p{0.19\textwidth}p{0.15\textwidth}Y@{}}
+
+\toprule
+
+\textbf{Partition} & \textbf{Size} & \textbf{Role and control}\\
+
+\midrule
+
+Train (Qwen3-VL-2B) & 5,388 & Deterministic subset of the 7,889-row training revision; used for the matched LLM-only versus projector comparison.\\
+
+Train (Qwen3-VL-4B subset) & 4,000 & Selected with seed 42 from 7,889 available rows; the notebook did not explicitly pin the training revision.\\
+
+Train (Qwen3-VL-4B full) & 7,889 & Selected from 7,943 available rows on pinned training revision \texttt{4b76770f...}.\\
+
+Validation & 100 & Seed 43; checkpoint selection and validation-loss monitoring.\\
+
+Primary Dev & 200 & Seed 42; local model comparisons for the main Task~1 and Task~2 runs.\\
+
+Fresh Dev & 200 & Seed 314159; excludes the primary Dev and validation IDs; inference-only tuning.\\
+
+Official Devtest & 995 & Blind EvalAI split; references unavailable to local notebook scoring.\\
+
+\bottomrule
+
+\end{tabularx}
+
+\end{minipage}
+
+
+
+\vspace{8pt}
+
+\noindent\begin{minipage}{\textwidth}
+
+\centering
+
+\captionof{table}{Task 1 Spoken VQA results. Scores are local Dev-200 unless marked as the official blind devtest.}
+
+\label{tab:task1}
+
+\scriptsize
+
+\begin{tabularx}{0.98\textwidth}{@{}Ylrrrrrr@{}}
+
+\toprule
+
+\textbf{System} & \textbf{Split} & \textbf{F1} & \textbf{P} & \textbf{R} & \textbf{BLEU} & \textbf{ROUGE-L} & \textbf{Coverage}\\
+
+\midrule
+
+Omni zero-shot (standalone run) & Dev-200 & 0.4889 & 0.4506 & 0.5379 & 0.1270 & 0.0284 & 1.00\\
+
+Omni zero-shot (paired baseline) & Dev-200 & 0.4843 & 0.4382 & 0.5513 & 0.0610 & 0.0210 & 1.00\\
+
+Omni QLoRA (audio-image to text) & Dev-200 & 0.6391 & 0.6447 & 0.6363 & 11.8498 & 0.2219 & 1.00\\
+
+Whisper + \texttt{qwenswahii} cascade & Dev-200 & 0.7399 & 0.7476 & 0.7341 & 19.1571 & 0.4522 & 1.00\\
+
+Gold-transcript Oracle & Dev-200 & 0.7551 & 0.7619 & 0.7504 & 30.2044 & 0.4643 & 1.00\\
+
+Whisper + \texttt{qwenswahii} cascade & Devtest-995 & 0.7097 & 0.7184 & 0.7040 & 19.6274 & 0.3584 & 1.00\\
+
+\bottomrule
+
+\end{tabularx}
+
+\end{minipage}
+
+
+
+\vspace{8pt}
+
+\noindent\begin{minipage}{\textwidth}
+
+\centering
+
+\includegraphics[width=0.94\textwidth,height=0.30\textheight,keepaspectratio]{figures/fig1_task1_spoken_vqa.png}
+
+\captionof{figure}{Task 1 Spoken VQA: end-to-end Omni baselines, modular ASR--VLM cascade, gold-transcript Oracle, and official blind result. The two Omni zero-shot results come from separate notebook runs; 0.4843 is paired with the QLoRA run.}
+
+\label{fig:task1}
+
+\end{minipage}
+
+
+
+\vspace{8pt}
+
+\noindent\begin{minipage}{\textwidth}
+
+\centering
+
+\captionof{table}{Task 2 architecture and training comparison. Results from different splits are labelled and should not be read as a single learning curve.}
+
+\label{tab:task2}
+
+\scriptsize
+
+\begin{tabularx}{0.98\textwidth}{@{}Yp{0.14\textwidth}p{0.17\textwidth}rr@{}}
+
+\toprule
+
+\textbf{Experiment} & \textbf{Train rows} & \textbf{Evaluation} & \textbf{F1} & \textbf{BLEU}\\
+
+\midrule
+
+Qwen2.5-Omni-3B zero-shot (matched baseline) & 0 & Dev-200 & 0.4616 & 0.6242\\
+
+Qwen2.5-Omni-3B QLoRA, LLM-only & 2,048 & Dev-200 & 0.4535 & 0.2696\\
+
+Qwen2.5-Omni-3B LoRA + vision patch merger & 2,048 & Dev-200 & 0.4384 & 0.1549\\
+
+Qwen3-VL-2B LLM-only LoRA & 5,388 & Dev-200 & 0.6640 & 19.4409\\
+
+Qwen3-VL-2B LLM + projector & 5,388 & Dev-200 & 0.6636 & 20.8595\\
+
+Qwen3-VL-4B LLM-only LoRA (4,000 examples; best step 500) & 4,000 & Dev-200 & 0.6779 & 20.5180\\
+
+Qwen3-VL-4B LLM-only LoRA (full run; best step 900) & 7,889 & Dev-200 & 0.7401 & 26.6491\\
+
+\bottomrule
+
+\end{tabularx}
+
+\end{minipage}
+
+
+
+\vspace{8pt}
+
+\noindent\begin{minipage}{\textwidth}
+
+\centering
+
+\includegraphics[width=0.94\textwidth,height=0.30\textheight,keepaspectratio]{figures/fig2_task2_textual_vqa.png}
+
+\captionof{figure}{Task 2 Textual VQA: architecture and training runs, including the verified 4,000-example Qwen3-VL-4B run (500/500 steps; best checkpoint step 500) and the separate 7,889-example full run (best checkpoint step 900). The two 4B runs are reported separately; their training-data revisions were not identically pinned.}
+
+\label{fig:task2}
+
+\end{minipage}
+
+
+
+\vspace{8pt}
+
+\noindent\begin{minipage}{\textwidth}
+
+\centering
+
+\captionof{table}{Task 2 inference-only decoding ablation on Fresh Dev-200 (seed 314159). The same trained adapter is used for all variants.}
+
+\label{tab:ablation}
+
+\small
+
+\begin{tabularx}{0.90\textwidth}{@{}Yrrrrr@{}}
+
+\toprule
+
+\textbf{Setting} & \textbf{F1} & \textbf{P} & \textbf{R} & \textbf{BLEU} & \textbf{ROUGE-L}\\
+
+\midrule
+
+Short prompt, 32 tokens, penalty 1.1 & 0.7237 & 0.7342 & 0.7168 & 19.3365 & 0.3967\\
+
+Full prompt, 48 tokens, penalty 1.1 & 0.7258 & 0.7337 & 0.7206 & 17.7536 & 0.4024\\
+
+Full prompt, 32 tokens, penalty 1.1 & 0.7258 & 0.7338 & 0.7206 & 17.8172 & 0.4025\\
+
+Full prompt, 32 tokens, penalty 1.0 & \textbf{0.7293} & \textbf{0.7410} & 0.7206 & \textbf{20.4517} & \textbf{0.4054}\\
+
+\bottomrule
+
+\end{tabularx}
+
+\end{minipage}
+
+
+
+\vspace{8pt}
+
+\noindent\begin{minipage}{\textwidth}
+
+\centering
+
+\includegraphics[width=0.94\textwidth,height=0.29\textheight,keepaspectratio]{figures/fig3_task2_inference_ablation.png}
+
+\captionof{figure}{Task 2 inference-only decoding ablation. The semantic-metric panel uses a truncated vertical axis, indicated explicitly in the plot.}
+
+\label{fig:ablation}
+
+\end{minipage}
+
+
+
+\vspace{8pt}
+
+\noindent\begin{minipage}{\textwidth}
+
+\centering
+
+\captionof{table}{Author-reported EvalAI results for the submitted system variants on the blind Devtest-995 split.}
+
+\label{tab:official}
+
+\scriptsize
+
+\begin{tabularx}{0.99\textwidth}{@{}p{0.09\textwidth}Yrrrrrr@{}}
+
+\toprule
+
+\textbf{Task} & \textbf{System} & \textbf{F1} & \textbf{P} & \textbf{R} & \textbf{BLEU} & \textbf{ROUGE-L} & \textbf{Coverage}\\
+
+\midrule
+
+Task~1 & Qwen2.5-Omni zero-shot & 0.4829 & 0.4432 & 0.5346 & 0.0972 & 0.0238 & 1.0000\\
+
+Task~1 & Qwen2.5-Omni fine-tuned & 0.6302 & 0.6318 & 0.6317 & 8.2474 & 0.1800 & 1.0000\\
+
+Task~1 & Whisper + Qwen3-VL-4B cascade & 0.7097 & 0.7184 & 0.7040 & 19.6274 & 0.3584 & 1.0000\\
+
+Task~2 & Qwen2.5-Omni fine-tuned & 0.4372 & 0.3691 & 0.5512 & 0.1322 & 0.0094 & 1.0000\\
+
+Task~2 & Qwen3-VL-2B LLM-only & 0.6528 & 0.6572 & 0.6508 & 11.7059 & 0.2207 & 1.0000\\
+
+Task~2 & Qwen3-VL-4B LLM-only (4,000 examples) & 0.6923 & 0.6936 & 0.6935 & 18.8662 & 0.3083 & 1.0000\\
+
+Task~2 & Qwen3-VL-4B LLM-only (7,889 examples) & 0.7218 & 0.7295 & 0.7168 & 21.9050 & 0.3799 & 1.0000\\
+
+\bottomrule
+
+\end{tabularx}
+
+\end{minipage}
+
+
+
+\vspace{8pt}
+
+\noindent\begin{minipage}{\textwidth}
+
+\centering
+
+\includegraphics[width=0.94\textwidth,height=0.29\textheight,keepaspectratio]{figures/fig4_cross_task_synthesis.png}
+
+\captionof{figure}{Cross-task synthesis. Local development results include the Qwen3-VL-4B 4,000-example run (0.6779 F1) and the separate 7,889-example run (0.7401 F1). Official EvalAI scores for all reported model variants are shown separately in Table~\ref{tab:official}; the Task~2 results distinguish the 4,000-example (0.6923) and 7,889-example (0.7218) runs.}
+
+\label{fig:cross}
+
+\end{minipage}
+
+
+
+% ============================================================
+
+% REFERENCES MUST REMAIN LAST
+
+% ============================================================
+
+\clearpage
+
+\begin{thebibliography}{9}
+
+\footnotesize
+
+\setlength{\itemsep}{1pt}
+
+\setlength{\parskip}{0pt}
+
+
+
+\bibitem[Dettmers et~al.(2023)]{dettmers2023qlora}
+
+Dettmers, T., Pagnoni, A., Holtzman, A., and Zettlemoyer, L. (2023).
+
+QLoRA: Efficient finetuning of quantized LLMs. \emph{NeurIPS}, 36.
+
+
+
+\bibitem[Hu et~al.(2022)]{hu2022lora}
+
+Hu, E. J. et~al. (2022).
+
+LoRA: Low-rank adaptation of large language models. \emph{ICLR}.
+
+
+
+\bibitem[Lin(2004)]{lin2004rouge}
+
+Lin, C.-Y. (2004).
+
+ROUGE: A package for automatic evaluation of summaries.
+
+\emph{ACL Workshop on Text Summarization}, 74--81.
+
+
+
+\bibitem[MMCultureQA Organizers(2027)]{mmcultureqa2027}
+
+MMCultureQA Organizers (2027).
+
+Multilingual and multimodal culturally grounded question answering (MMCultureQA).
+
+\emph{SemEval-2027}. Official task citation forthcoming.
+
+
+
+\bibitem[Papineni et~al.(2002)]{papineni2002bleu}
+
+Papineni, K. et~al. (2002).
+
+BLEU: A method for automatic evaluation of machine translation.
+
+\emph{ACL}, 311--318.
+
+
+
+\bibitem[Qwen Team(2025)]{qwen2025vl}
+
+Qwen Team (2025).
+
+Qwen3-VL technical report: Advancing multimodal vision-language understanding and generation. Alibaba Cloud.
+
+
+
+\bibitem[Radford et~al.(2023)]{radford2023whisper}
+
+Radford, A. et~al. (2023).
+
+Robust speech recognition via large-scale weak supervision. \emph{ICML}, 28492--28518.
+
+
+
+\bibitem[Xu et~al.(2025)]{xu2025qwen25omni}
+
+Xu, J. et~al. (2025).
+
+Qwen2.5-Omni technical report. arXiv:2503.20215.
+
+
+
+\bibitem[Zhang et~al.(2020)]{zhang2020bertscore}
+
+Zhang, T. et~al. (2020).
+
+BERTScore: Evaluating text generation with BERT. \emph{ICLR}.
+
+
+\bibitem[OpenCHS Team(2025)]{openchs-swahili-asr-v1}
+
+OpenCHS Team (2025).
+
+Swahili ASR Model for Tanzania Child Helpline. Hugging Face.
+
+\url{https://huggingface.co/openchs/asr-whisper-helpline-sw-v1}.
+
+
+\end{thebibliography}
+
+
+
+\end{document}
